@@ -55,8 +55,11 @@ Rules:
 
 ## Commands
 ```
+cp .env.example .env    # then set AMCP_ENCRYPTION_KEY=$(openssl rand -base64 32); make loads .env
 make up                 # start platform-db (55432) and sample-db (55433)
-make run                # go run ./cmd/analytic-mcp serve
+make run                # go run ./cmd/analytic-mcp serve (applies migrations first)
+make migrate            # apply platform migrations only
+make create-org NAME=x  # create an organization, prints its admin key once
 make test               # unit tests
 make test-integration   # unit + integration (Docker)
 make test-race          # everything with -race
