@@ -2,9 +2,11 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -17,6 +19,50 @@ type Config struct {
 	LogLevel slog.Level
 	// ShutdownTimeout bounds how long graceful shutdown waits for in-flight requests.
 	ShutdownTimeout time.Duration
+
+	// PlatformDSN points at the platform metadata database. Never logged.
+	PlatformDSN string
+	// EncryptionKey is the 32-byte AES-256 key used to seal customer database passwords. Never logged.
+	EncryptionKey []byte
+
+	// Network holds outbound destination rules for customer databases.
+	Network NetworkPolicy
+	// Pool holds connection pool settings for each customer database.
+	Pool PoolSettings
+}
+
+// NetworkPolicy relaxes the default outbound rules. Link-local and cloud metadata
+// addresses are always blocked regardless of these flags.
+type NetworkPolicy struct {
+	AllowPrivateNetworks bool // AMCP_ALLOW_PRIVATE_NETWORKS: RFC 1918, CGNAT and IPv6 ULA ranges
+	AllowLoopback        bool // AMCP_ALLOW_LOOPBACK: 127.0.0.0/8 and ::1
+}
+
+// PoolSettings bounds resource use per customer database connection.
+type PoolSettings struct {
+	MaxOpenConns   int           // AMCP_POOL_MAX_OPEN_CONNS
+	MaxIdleConns   int           // AMCP_POOL_MAX_IDLE_CONNS
+	ConnLifetime   time.Duration // AMCP_POOL_CONN_LIFETIME
+	ConnectTimeout time.Duration // AMCP_CONNECT_TIMEOUT
+}
+
+// String hides secrets so a Config can never leak them through %v or slog.
+func (c Config) String() string {
+	return fmt.Sprintf("Config{HTTPAddr:%s LogLevel:%s ShutdownTimeout:%s PlatformDSN:[redacted] EncryptionKey:[redacted] Network:%+v Pool:%+v}",
+		c.HTTPAddr, c.LogLevel, c.ShutdownTimeout, c.Network, c.Pool)
+}
+
+// LogValue implements slog.LogValuer with secrets redacted.
+func (c Config) LogValue() slog.Value { return slog.StringValue(c.String()) }
+
+// DefaultPoolSettings are the starting limits from the engineering spec.
+func DefaultPoolSettings() PoolSettings {
+	return PoolSettings{
+		MaxOpenConns:   5,
+		MaxIdleConns:   2,
+		ConnLifetime:   30 * time.Minute,
+		ConnectTimeout: 5 * time.Second,
+	}
 }
 
 const (
@@ -28,33 +74,108 @@ const (
 // Load reads configuration using getenv (normally os.Getenv) and validates it.
 // All validation problems are returned together.
 func Load(getenv func(string) string) (Config, error) {
-	var errs []error
+	p := parser{getenv: getenv}
 
 	cfg := Config{
 		HTTPAddr:        valueOr(getenv("AMCP_HTTP_ADDR"), defaultHTTPAddr),
-		ShutdownTimeout: defaultShutdownTimeout,
+		ShutdownTimeout: p.duration("AMCP_SHUTDOWN_TIMEOUT", defaultShutdownTimeout),
+		PlatformDSN:     p.required("AMCP_PLATFORM_DSN"),
+		EncryptionKey:   p.key32("AMCP_ENCRYPTION_KEY"),
+		Network: NetworkPolicy{
+			AllowPrivateNetworks: p.boolean("AMCP_ALLOW_PRIVATE_NETWORKS"),
+			AllowLoopback:        p.boolean("AMCP_ALLOW_LOOPBACK"),
+		},
+	}
+
+	def := DefaultPoolSettings()
+	cfg.Pool = PoolSettings{
+		MaxOpenConns:   p.positiveInt("AMCP_POOL_MAX_OPEN_CONNS", def.MaxOpenConns),
+		MaxIdleConns:   p.positiveInt("AMCP_POOL_MAX_IDLE_CONNS", def.MaxIdleConns),
+		ConnLifetime:   p.duration("AMCP_POOL_CONN_LIFETIME", def.ConnLifetime),
+		ConnectTimeout: p.duration("AMCP_CONNECT_TIMEOUT", def.ConnectTimeout),
+	}
+	if cfg.Pool.MaxIdleConns > cfg.Pool.MaxOpenConns {
+		p.errs = append(p.errs, errors.New("AMCP_POOL_MAX_IDLE_CONNS: must not exceed AMCP_POOL_MAX_OPEN_CONNS"))
 	}
 
 	if err := cfg.LogLevel.UnmarshalText([]byte(valueOr(getenv("AMCP_LOG_LEVEL"), defaultLogLevel))); err != nil {
-		errs = append(errs, fmt.Errorf("AMCP_LOG_LEVEL: must be one of debug, info, warn, error"))
+		p.errs = append(p.errs, errors.New("AMCP_LOG_LEVEL: must be one of debug, info, warn, error"))
 	}
 
-	if raw := getenv("AMCP_SHUTDOWN_TIMEOUT"); raw != "" {
-		d, err := time.ParseDuration(raw)
-		switch {
-		case err != nil:
-			errs = append(errs, fmt.Errorf("AMCP_SHUTDOWN_TIMEOUT: invalid duration %q", raw))
-		case d <= 0:
-			errs = append(errs, errors.New("AMCP_SHUTDOWN_TIMEOUT: must be positive"))
-		default:
-			cfg.ShutdownTimeout = d
-		}
-	}
-
-	if err := errors.Join(errs...); err != nil {
+	if err := errors.Join(p.errs...); err != nil {
 		return Config{}, fmt.Errorf("invalid configuration: %w", err)
 	}
 	return cfg, nil
+}
+
+// parser collects every problem instead of stopping at the first one.
+// Error messages name the variable but never echo secret values.
+type parser struct {
+	getenv func(string) string
+	errs   []error
+}
+
+func (p *parser) required(name string) string {
+	v := strings.TrimSpace(p.getenv(name))
+	if v == "" {
+		p.errs = append(p.errs, fmt.Errorf("%s: required", name))
+	}
+	return v
+}
+
+func (p *parser) key32(name string) []byte {
+	raw := p.required(name)
+	if raw == "" {
+		return nil
+	}
+	key, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil || len(key) != 32 {
+		p.errs = append(p.errs, fmt.Errorf("%s: must be 32 bytes, base64 encoded (generate with: openssl rand -base64 32)", name))
+		return nil
+	}
+	return key
+}
+
+func (p *parser) duration(name string, def time.Duration) time.Duration {
+	raw := strings.TrimSpace(p.getenv(name))
+	if raw == "" {
+		return def
+	}
+	d, err := time.ParseDuration(raw)
+	switch {
+	case err != nil:
+		p.errs = append(p.errs, fmt.Errorf("%s: invalid duration %q", name, raw))
+	case d <= 0:
+		p.errs = append(p.errs, fmt.Errorf("%s: must be positive", name))
+	default:
+		return d
+	}
+	return def
+}
+
+func (p *parser) positiveInt(name string, def int) int {
+	raw := strings.TrimSpace(p.getenv(name))
+	if raw == "" {
+		return def
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		p.errs = append(p.errs, fmt.Errorf("%s: must be a positive integer", name))
+		return def
+	}
+	return n
+}
+
+func (p *parser) boolean(name string) bool {
+	raw := strings.TrimSpace(p.getenv(name))
+	if raw == "" {
+		return false
+	}
+	b, err := strconv.ParseBool(raw)
+	if err != nil {
+		p.errs = append(p.errs, fmt.Errorf("%s: must be true or false", name))
+	}
+	return b
 }
 
 func valueOr(v, def string) string {

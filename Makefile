@@ -1,3 +1,7 @@
+# Load local settings (copy .env.example to .env) into every recipe's environment.
+-include .env
+export
+
 BINARY := bin/analytic-mcp
 PKG    := ./cmd/analytic-mcp
 
