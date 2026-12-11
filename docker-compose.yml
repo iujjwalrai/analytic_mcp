@@ -1,0 +1,38 @@
+# Local development stack. Credentials here are for local use only.
+services:
+  # Platform metadata: organizations, connections, credentials, audit events.
+  platform-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: amcp
+      POSTGRES_PASSWORD: amcp_dev
+      POSTGRES_DB: amcp_platform
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - platform-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U amcp -d amcp_platform"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Stand-in for a customer database, seeded with tests/fixtures/sample.sql.
+  sample-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: sample_owner
+      POSTGRES_PASSWORD: sample_owner_dev
+      POSTGRES_DB: shop
+    ports:
+      - "127.0.0.1:55433:5432"
+    volumes:
+      - ./tests/fixtures/sample.sql:/docker-entrypoint-initdb.d/01-sample.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sample_owner -d shop"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  platform-data:

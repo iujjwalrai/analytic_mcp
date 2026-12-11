@@ -1,0 +1,35 @@
+BINARY := bin/analytic-mcp
+PKG    := ./cmd/analytic-mcp
+
+.PHONY: build run test test-integration test-race vet fmt lint up down
+
+build:
+	go build -o $(BINARY) $(PKG)
+
+run:
+	go run $(PKG) serve
+
+test:
+	go test ./...
+
+test-integration:
+	go test -tags integration -count=1 ./...
+
+test-race:
+	go test -race -tags integration -count=1 ./...
+
+vet:
+	go vet ./...
+	go vet -tags integration ./...
+
+fmt:
+	gofmt -s -w .
+
+lint:
+	golangci-lint run ./...
+
+up:
+	docker compose up -d --wait platform-db sample-db
+
+down:
+	docker compose down
