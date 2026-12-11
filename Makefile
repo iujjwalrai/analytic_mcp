@@ -5,13 +5,16 @@ export
 BINARY := bin/analytic-mcp
 PKG    := ./cmd/analytic-mcp
 
-.PHONY: build run test test-integration test-race vet fmt lint up down
+.PHONY: build run migrate test test-integration test-race vet fmt lint up down
 
 build:
 	go build -o $(BINARY) $(PKG)
 
 run:
 	go run $(PKG) serve
+
+migrate:
+	go run $(PKG) migrate
 
 test:
 	go test ./...

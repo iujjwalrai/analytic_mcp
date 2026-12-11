@@ -13,13 +13,15 @@ import (
 	"time"
 
 	"analytic_mcp/internal/config"
+	"analytic_mcp/internal/platformdb"
 	httptransport "analytic_mcp/internal/transport/http"
 )
 
 const usage = `usage: analytic-mcp <command>
 
 commands:
-  serve    run the HTTP server (management API, /mcp, /healthz)
+  serve                          apply migrations, then run the HTTP server (management API, /mcp, /healthz)
+  migrate                        apply pending platform database migrations and exit
 `
 
 func main() {
@@ -47,6 +49,8 @@ func run(args []string) error {
 	switch args[0] {
 	case "serve":
 		return serve(ctx, cfg, logger)
+	case "migrate":
+		return migrate(ctx, cfg, logger)
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		return fmt.Errorf("unknown command %q", args[0])
@@ -54,6 +58,15 @@ func run(args []string) error {
 }
 
 func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
+	db, err := platformdb.Open(ctx, cfg.PlatformDSN)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }() // shutdown path; nothing useful to do with a close error
+	if err := platformdb.Migrate(ctx, db, logger); err != nil {
+		return err
+	}
+
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler:           httptransport.NewRouter(logger),
