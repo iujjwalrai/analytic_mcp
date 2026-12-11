@@ -22,6 +22,7 @@ const usage = `usage: analytic-mcp <command>
 commands:
   serve                          apply migrations, then run the HTTP server (management API, /mcp, /healthz)
   migrate                        apply pending platform database migrations and exit
+  admin create-org --name NAME   create an organization and print its admin key (shown once)
 `
 
 func main() {
@@ -51,6 +52,8 @@ func run(args []string) error {
 		return serve(ctx, cfg, logger)
 	case "migrate":
 		return migrate(ctx, cfg, logger)
+	case "admin":
+		return admin(ctx, cfg, args[1:])
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		return fmt.Errorf("unknown command %q", args[0])

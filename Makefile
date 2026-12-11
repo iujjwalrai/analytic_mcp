@@ -5,7 +5,7 @@ export
 BINARY := bin/analytic-mcp
 PKG    := ./cmd/analytic-mcp
 
-.PHONY: build run migrate test test-integration test-race vet fmt lint up down
+.PHONY: build run migrate create-org test test-integration test-race vet fmt lint up down
 
 build:
 	go build -o $(BINARY) $(PKG)
@@ -15,6 +15,10 @@ run:
 
 migrate:
 	go run $(PKG) migrate
+
+# usage: make create-org NAME="Acme"
+create-org:
+	go run $(PKG) admin create-org --name "$(NAME)"
 
 test:
 	go test ./...
