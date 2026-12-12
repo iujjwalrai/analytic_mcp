@@ -36,6 +36,15 @@ type Config struct {
 
 	// Query bounds every execute_sql call.
 	Query QueryLimits
+
+	// RateLimit bounds requests per API key (agent and admin), per replica.
+	RateLimit RateLimit
+}
+
+// RateLimit is a token bucket per API key.
+type RateLimit struct {
+	PerMinute int // AMCP_RATE_LIMIT_PER_MINUTE: sustained requests per minute
+	Burst     int // AMCP_RATE_LIMIT_BURST: requests allowed at once above the sustained rate
 }
 
 // QueryLimits bounds the work and output of one agent query. Enforced server-side.
@@ -73,8 +82,8 @@ type PoolSettings struct {
 
 // String hides secrets so a Config can never leak them through %v or slog.
 func (c Config) String() string {
-	return fmt.Sprintf("Config{HTTPAddr:%s LogLevel:%s ShutdownTimeout:%s PlatformDSN:[redacted] EncryptionKey:[redacted] Network:%+v Pool:%+v SchemaCacheTTL:%s Query:%+v}",
-		c.HTTPAddr, c.LogLevel, c.ShutdownTimeout, c.Network, c.Pool, c.SchemaCacheTTL, c.Query)
+	return fmt.Sprintf("Config{HTTPAddr:%s LogLevel:%s ShutdownTimeout:%s PlatformDSN:[redacted] EncryptionKey:[redacted] Network:%+v Pool:%+v SchemaCacheTTL:%s Query:%+v RateLimit:%+v}",
+		c.HTTPAddr, c.LogLevel, c.ShutdownTimeout, c.Network, c.Pool, c.SchemaCacheTTL, c.Query, c.RateLimit)
 }
 
 // LogValue implements slog.LogValuer with secrets redacted.
@@ -127,6 +136,11 @@ func Load(getenv func(string) string) (Config, error) {
 		MaxRows:       p.positiveInt("AMCP_QUERY_MAX_ROWS", defQ.MaxRows),
 		MaxBytes:      p.positiveInt("AMCP_QUERY_MAX_BYTES", defQ.MaxBytes),
 		MaxConcurrent: p.positiveInt("AMCP_QUERY_MAX_CONCURRENT", defQ.MaxConcurrent),
+	}
+
+	cfg.RateLimit = RateLimit{
+		PerMinute: p.positiveInt("AMCP_RATE_LIMIT_PER_MINUTE", 120),
+		Burst:     p.positiveInt("AMCP_RATE_LIMIT_BURST", 20),
 	}
 
 	if cfg.Pool.MaxIdleConns > cfg.Pool.MaxOpenConns {

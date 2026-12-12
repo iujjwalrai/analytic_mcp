@@ -48,6 +48,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Query != DefaultQueryLimits() || cfg.Query.MaxBytes != 2097152 {
 		t.Errorf("Query = %+v, want defaults with 2 MiB", cfg.Query)
 	}
+	if cfg.RateLimit != (RateLimit{PerMinute: 120, Burst: 20}) {
+		t.Errorf("RateLimit = %+v, want 120/min burst 20", cfg.RateLimit)
+	}
 	if cfg.SchemaCacheTTL != 5*time.Minute {
 		t.Errorf("SchemaCacheTTL = %v, want 5m", cfg.SchemaCacheTTL)
 	}
@@ -72,6 +75,8 @@ func TestLoadOverrides(t *testing.T) {
 		"AMCP_QUERY_MAX_ROWS":         "10",
 		"AMCP_QUERY_MAX_BYTES":        "4096",
 		"AMCP_QUERY_MAX_CONCURRENT":   "1",
+		"AMCP_RATE_LIMIT_PER_MINUTE":  "60",
+		"AMCP_RATE_LIMIT_BURST":       "5",
 	}))
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
@@ -84,6 +89,9 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if q := (QueryLimits{Timeout: 2 * time.Second, MaxRows: 10, MaxBytes: 4096, MaxConcurrent: 1}); cfg.Query != q {
 		t.Errorf("Query = %+v, want %+v", cfg.Query, q)
+	}
+	if cfg.RateLimit != (RateLimit{PerMinute: 60, Burst: 5}) {
+		t.Errorf("RateLimit = %+v, want 60/min burst 5", cfg.RateLimit)
 	}
 	if cfg.SchemaCacheTTL != 30*time.Second {
 		t.Errorf("SchemaCacheTTL = %v, want 30s", cfg.SchemaCacheTTL)
