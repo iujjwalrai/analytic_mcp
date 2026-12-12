@@ -115,6 +115,14 @@ func (s *Service) Refresh(ctx context.Context, orgID, connID string) error {
 	return nil
 }
 
+// Forget drops a connection's cached snapshot without an ownership check. Used after
+// the connection was revoked, when Refresh can no longer authorize.
+func (s *Service) Forget(connID string) {
+	s.mu.Lock()
+	delete(s.cache, connID)
+	s.mu.Unlock()
+}
+
 // snapshot authorizes the caller, then returns a fresh-enough cached snapshot or loads
 // one. Concurrent callers for the same connection share a single load. Failed loads
 // are not cached.
