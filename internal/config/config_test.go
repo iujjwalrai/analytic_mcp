@@ -45,6 +45,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Network.AllowLoopback || cfg.Network.AllowPrivateNetworks {
 		t.Errorf("Network = %+v, want everything blocked by default", cfg.Network)
 	}
+	if cfg.Query != DefaultQueryLimits() || cfg.Query.MaxBytes != 2097152 {
+		t.Errorf("Query = %+v, want defaults with 2 MiB", cfg.Query)
+	}
 	if cfg.SchemaCacheTTL != 5*time.Minute {
 		t.Errorf("SchemaCacheTTL = %v, want 5m", cfg.SchemaCacheTTL)
 	}
@@ -65,6 +68,10 @@ func TestLoadOverrides(t *testing.T) {
 		"AMCP_POOL_CONN_LIFETIME":     "5m",
 		"AMCP_CONNECT_TIMEOUT":        "2s",
 		"AMCP_SCHEMA_CACHE_TTL":       "30s",
+		"AMCP_QUERY_TIMEOUT":          "2s",
+		"AMCP_QUERY_MAX_ROWS":         "10",
+		"AMCP_QUERY_MAX_BYTES":        "4096",
+		"AMCP_QUERY_MAX_CONCURRENT":   "1",
 	}))
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
@@ -74,6 +81,9 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if !cfg.Network.AllowPrivateNetworks || !cfg.Network.AllowLoopback {
 		t.Errorf("Network = %+v, want both allowed", cfg.Network)
+	}
+	if q := (QueryLimits{Timeout: 2 * time.Second, MaxRows: 10, MaxBytes: 4096, MaxConcurrent: 1}); cfg.Query != q {
+		t.Errorf("Query = %+v, want %+v", cfg.Query, q)
 	}
 	if cfg.SchemaCacheTTL != 30*time.Second {
 		t.Errorf("SchemaCacheTTL = %v, want 30s", cfg.SchemaCacheTTL)
@@ -92,6 +102,7 @@ func TestLoadInvalidReportsEveryProblem(t *testing.T) {
 			"AMCP_ENCRYPTION_KEY":         "c2hvcnQ=", // "short"
 			"AMCP_ALLOW_LOOPBACK":         "maybe",
 			"AMCP_POOL_MAX_OPEN_CONNS":    "0",
+			"AMCP_QUERY_MAX_ROWS":         "-5",
 			"AMCP_ALLOW_PRIVATE_NETWORKS": "yes please",
 		}[k]
 	})
@@ -101,7 +112,7 @@ func TestLoadInvalidReportsEveryProblem(t *testing.T) {
 	for _, want := range []string{
 		"AMCP_LOG_LEVEL", "AMCP_SHUTDOWN_TIMEOUT", "AMCP_PLATFORM_DSN: required",
 		"AMCP_ENCRYPTION_KEY: must be 32 bytes", "AMCP_ALLOW_LOOPBACK", "AMCP_POOL_MAX_OPEN_CONNS",
-		"AMCP_ALLOW_PRIVATE_NETWORKS",
+		"AMCP_ALLOW_PRIVATE_NETWORKS", "AMCP_QUERY_MAX_ROWS",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not mention %s", err, want)

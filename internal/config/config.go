@@ -33,6 +33,27 @@ type Config struct {
 	// SchemaCacheTTL is how long introspected schema metadata is reused before it is
 	// reloaded (AMCP_SCHEMA_CACHE_TTL). A manual refresh drops it immediately.
 	SchemaCacheTTL time.Duration
+
+	// Query bounds every execute_sql call.
+	Query QueryLimits
+}
+
+// QueryLimits bounds the work and output of one agent query. Enforced server-side.
+type QueryLimits struct {
+	Timeout       time.Duration // AMCP_QUERY_TIMEOUT
+	MaxRows       int           // AMCP_QUERY_MAX_ROWS
+	MaxBytes      int           // AMCP_QUERY_MAX_BYTES: JSON size of the returned rows
+	MaxConcurrent int           // AMCP_QUERY_MAX_CONCURRENT: per connection, per replica
+}
+
+// DefaultQueryLimits are the starting limits from the engineering spec.
+func DefaultQueryLimits() QueryLimits {
+	return QueryLimits{
+		Timeout:       5 * time.Second,
+		MaxRows:       1000,
+		MaxBytes:      2 << 20, // 2 MiB
+		MaxConcurrent: 5,
+	}
 }
 
 // NetworkPolicy relaxes the default outbound rules. Link-local and cloud metadata
@@ -52,8 +73,8 @@ type PoolSettings struct {
 
 // String hides secrets so a Config can never leak them through %v or slog.
 func (c Config) String() string {
-	return fmt.Sprintf("Config{HTTPAddr:%s LogLevel:%s ShutdownTimeout:%s PlatformDSN:[redacted] EncryptionKey:[redacted] Network:%+v Pool:%+v SchemaCacheTTL:%s}",
-		c.HTTPAddr, c.LogLevel, c.ShutdownTimeout, c.Network, c.Pool, c.SchemaCacheTTL)
+	return fmt.Sprintf("Config{HTTPAddr:%s LogLevel:%s ShutdownTimeout:%s PlatformDSN:[redacted] EncryptionKey:[redacted] Network:%+v Pool:%+v SchemaCacheTTL:%s Query:%+v}",
+		c.HTTPAddr, c.LogLevel, c.ShutdownTimeout, c.Network, c.Pool, c.SchemaCacheTTL, c.Query)
 }
 
 // LogValue implements slog.LogValuer with secrets redacted.
@@ -100,6 +121,14 @@ func Load(getenv func(string) string) (Config, error) {
 		ConnLifetime:   p.duration("AMCP_POOL_CONN_LIFETIME", def.ConnLifetime),
 		ConnectTimeout: p.duration("AMCP_CONNECT_TIMEOUT", def.ConnectTimeout),
 	}
+	defQ := DefaultQueryLimits()
+	cfg.Query = QueryLimits{
+		Timeout:       p.duration("AMCP_QUERY_TIMEOUT", defQ.Timeout),
+		MaxRows:       p.positiveInt("AMCP_QUERY_MAX_ROWS", defQ.MaxRows),
+		MaxBytes:      p.positiveInt("AMCP_QUERY_MAX_BYTES", defQ.MaxBytes),
+		MaxConcurrent: p.positiveInt("AMCP_QUERY_MAX_CONCURRENT", defQ.MaxConcurrent),
+	}
+
 	if cfg.Pool.MaxIdleConns > cfg.Pool.MaxOpenConns {
 		p.errs = append(p.errs, errors.New("AMCP_POOL_MAX_IDLE_CONNS: must not exceed AMCP_POOL_MAX_OPEN_CONNS"))
 	}
