@@ -283,10 +283,15 @@ func TestReadOnlyTransactionBlocksWritesEvenForAWriterRole(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// bump() passes the validator (it is an ordinary function call), so only the
-	// read-only transaction stands between it and a write, on a role that can write.
+	// The validator refuses bump() because it is not an allowed built-in.
 	_, _, err := executor(nil).Execute(context.Background(), orgA, ownerID, `SELECT bump()`, nil)
 	var rej *query.RejectedError
+	if !errors.As(err, &rej) || !strings.Contains(rej.Reason, "function bump() is not allowed") {
+		t.Fatalf("validated error = %v, want the function rejected", err)
+	}
+	// Without the validator, only the read-only transaction stands between bump() and a
+	// write, on a role that can write.
+	_, err = executor(nil).RunUnvalidated(context.Background(), orgA, ownerID, `SELECT bump()`)
 	if !errors.As(err, &rej) || !strings.Contains(rej.Reason, "read-only") {
 		t.Fatalf("error = %v, want read-only rejection", err)
 	}
