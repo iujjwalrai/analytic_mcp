@@ -24,6 +24,8 @@ CREATE TABLE orders (
     ordered_at  timestamptz NOT NULL
 );
 CREATE INDEX orders_customer_id_idx ON orders (customer_id);
+COMMENT ON TABLE orders IS 'One row per customer order.';
+COMMENT ON COLUMN orders.status IS 'pending, completed or cancelled';
 CREATE INDEX orders_ordered_at_idx ON orders (ordered_at);
 
 CREATE TABLE order_items (
