@@ -72,7 +72,7 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           httptransport.NewRouter(logger),
+		Handler:           httptransport.NewRouter(logger, httptransport.Options{}),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
