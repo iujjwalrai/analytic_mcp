@@ -33,6 +33,10 @@ Rules:
 | `internal/schema` | introspection via `information_schema` / `pg_catalog`, cache |
 | `internal/query` | pg_query AST validator, limits, read-only executor, result normalisation |
 | `internal/audit` | audit events (metadata only, never results or params) |
+| `internal/credentials` | agent keys: issue, list, revoke, authenticate (scopes, pinning, expiry) |
+| `internal/ratelimit` | per-key token buckets, in memory, per replica |
+| `internal/transport/apierr` | maps service errors to stable codes, HTTP statuses and audit outcomes |
+| `tests/integration` | end-to-end suite: builds the binary, drives the admin CLI, `/api/v1` and MCP (HTTP + stdio) |
 
 ## Coding standards
 - Idiomatic Go, `gofmt`, `go vet` clean. Wrap errors with context (`fmt.Errorf("doing x: %w", err)`). No ignored errors without a comment saying why.
@@ -62,6 +66,7 @@ Rules:
 cp .env.example .env    # then set AMCP_ENCRYPTION_KEY=$(openssl rand -base64 32); make loads .env
 make up                 # start platform-db (55432) and sample-db (55433)
 make run                # go run ./cmd/analytic-mcp serve (applies migrations first)
+make mcp-stdio AMCP_AGENT_KEY=amcp_agent_...   # MCP over stdin/stdout for a local client
 make migrate            # apply platform migrations only
 make create-org NAME=x  # create an organization, prints its admin key once
 make test               # unit tests
@@ -69,6 +74,8 @@ make test-integration   # unit + integration (Docker)
 make test-race          # everything with -race
 make vet                # go vet, with and without the integration tag
 make lint               # golangci-lint (installed in CI)
+make docker-build       # build the analytic-mcp:dev image (distroless, non-root)
+make compose-up         # platform-db, sample-db and the app on 127.0.0.1:8080
 make down
 ```
 

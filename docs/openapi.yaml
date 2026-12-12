@@ -1,0 +1,377 @@
+openapi: 3.1.0
+info:
+  title: analytic_mcp management API
+  version: "1.0"
+  description: |
+    Operator API for registering PostgreSQL connections, issuing agent keys and reading
+    the audit log. Every route is scoped to the organization of the admin key used.
+    Agents do not use this API; they connect to the MCP endpoint at /mcp.
+servers:
+  - url: http://localhost:8080
+security:
+  - adminKey: []
+
+paths:
+  /healthz:
+    get:
+      summary: Liveness
+      security: []
+      responses:
+        "200":
+          description: The process is running.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Status" }
+  /readyz:
+    get:
+      summary: Readiness
+      security: []
+      responses:
+        "200":
+          description: The platform database answered.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Status" }
+        "503":
+          description: The platform database did not answer within 2 seconds.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Status" }
+
+  /api/v1/connections:
+    post:
+      summary: Register a database connection
+      description: The connection is tested with the given credentials before it is saved. Any failure saves nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RegisterConnection" }
+      responses:
+        "201":
+          description: Registered.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Connection" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409":
+          description: duplicate_name
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "422":
+          description: destination_blocked, database_auth_failed, database_rejected or database_unreachable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+    get:
+      summary: List connections, including revoked ones
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [connections]
+                properties:
+                  connections:
+                    type: array
+                    items: { $ref: "#/components/schemas/Connection" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /api/v1/connections/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    get:
+      summary: Get one connection
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Connection" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+    delete:
+      summary: Revoke a connection
+      description: Closes its pool and drops its cached schema. Agents get connection_not_found from then on.
+      responses:
+        "204": { description: Revoked. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /api/v1/connections/{id}/test:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    post:
+      summary: Check that the database is reachable now
+      responses:
+        "200":
+          description: Reachable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Status" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422":
+          description: database_auth_failed, database_rejected, database_unreachable or destination_blocked
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /api/v1/connections/{id}/refresh-schema:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    post:
+      summary: Drop the cached schema so the next schema call reloads it
+      responses:
+        "200":
+          description: Dropped.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Status" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /api/v1/credentials:
+    post:
+      summary: Issue an agent key
+      description: The key is returned once, in this response only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateCredential" }
+      responses:
+        "201":
+          description: Issued.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Credential"
+                  - type: object
+                    required: [key]
+                    properties:
+                      key: { type: string, example: amcp_agent_3kq9... }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404":
+          description: connection_not_found (the pinned connection is unknown, revoked or in another organization)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+    get:
+      summary: List agent credentials, including revoked ones
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [credentials]
+                properties:
+                  credentials:
+                    type: array
+                    items: { $ref: "#/components/schemas/Credential" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /api/v1/credentials/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    delete:
+      summary: Revoke an agent key
+      responses:
+        "204": { description: Revoked; refused from the next request. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404":
+          description: credential_not_found (unknown, already revoked or in another organization)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /api/v1/audit-events:
+    get:
+      summary: List audit events, newest first
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [audit_events]
+                properties:
+                  audit_events:
+                    type: array
+                    items: { $ref: "#/components/schemas/AuditEvent" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+components:
+  securitySchemes:
+    adminKey:
+      type: http
+      scheme: bearer
+      description: Organization admin key (amcp_admin_...), printed once by `analytic-mcp admin create-org`.
+
+  parameters:
+    ID:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+
+  responses:
+    BadRequest:
+      description: invalid_request or validation_failed
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unauthorized:
+      description: unauthorized (key missing, malformed, unknown or revoked)
+      headers:
+        WWW-Authenticate:
+          schema: { type: string }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: connection_not_found (unknown, or in another organization)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    TooLarge:
+      description: body_too_large (over 64 KiB)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    RateLimited:
+      description: rate_limited
+      headers:
+        Retry-After:
+          schema: { type: integer }
+          description: Seconds until the next request is allowed.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+  schemas:
+    Status:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string }
+
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, example: validation_failed }
+            message: { type: string, example: "port: must be between 1 and 65535" }
+            position: { type: integer, description: "database_error only: 1-based offset in the SQL" }
+
+    RegisterConnection:
+      type: object
+      additionalProperties: false
+      required: [name, host, port, database, username, password]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        host: { type: string, minLength: 1, maxLength: 253, description: "Hostname or IP. Must resolve to an allowed address." }
+        port: { type: integer, minimum: 1, maximum: 65535 }
+        database: { type: string, minLength: 1, maxLength: 63 }
+        username: { type: string, minLength: 1, maxLength: 63 }
+        password: { type: string, minLength: 1, maxLength: 1024, writeOnly: true }
+        ssl_mode: { type: string, enum: [disable, require, verify-full], default: require }
+
+    Connection:
+      type: object
+      required: [id, name, engine, host, port, database, username, ssl_mode, status, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        engine: { type: string, enum: [postgres] }
+        host: { type: string }
+        port: { type: integer }
+        database: { type: string }
+        username: { type: string }
+        ssl_mode: { type: string, enum: [disable, require, verify-full] }
+        status: { type: string, enum: [active, revoked] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    CreateCredential:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        connection_id:
+          type: string
+          format: uuid
+          description: Pin the key to one connection. Omit for every connection of the organization.
+        scopes:
+          type: array
+          items: { type: string, enum: ["schema:read", "query:execute"] }
+          description: Defaults to both.
+        expires_in_days: { type: integer, minimum: 1, maximum: 365, default: 90 }
+
+    Credential:
+      type: object
+      required: [id, organization_id, name, scopes, created_at, expires_at]
+      properties:
+        id: { type: string, format: uuid }
+        organization_id: { type: string, format: uuid }
+        connection_id: { type: string, format: uuid }
+        name: { type: string }
+        scopes:
+          type: array
+          items: { type: string, enum: ["schema:read", "query:execute"] }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        revoked_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time }
+
+    AuditEvent:
+      type: object
+      required: [id, organization_id, actor_type, actor_id, event_type, status, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        organization_id: { type: string, format: uuid }
+        connection_id: { type: string, format: uuid }
+        actor_type: { type: string, enum: [agent, admin] }
+        actor_id: { type: string, description: Credential or admin key id }
+        event_type:
+          type: string
+          examples: [tool.execute_sql, connection.register, credential.revoke]
+        query_fingerprint: { type: string }
+        execution_time_ms: { type: integer }
+        status: { type: string, enum: [success, rejected, error] }
+        error_code: { type: string }
+        created_at: { type: string, format: date-time }
