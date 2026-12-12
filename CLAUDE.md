@@ -53,6 +53,10 @@ Rules:
 - Every security rule needs a test proving the hostile case is rejected.
 - `tests/fixtures/sample.sql` is the shared, deterministic customer DB fixture.
 
+## Build requirements
+- `internal/query` uses `pg_query_go` (Postgres's real parser, compiled from C), so builds need cgo and a C compiler (clang on macOS, gcc in CI and in the Docker build stage). The first build takes about a minute.
+- Agent SQL is sent with `pgx.QueryExecModeDescribeExec`: the extended protocol, never the statement cache.
+
 ## Commands
 ```
 cp .env.example .env    # then set AMCP_ENCRYPTION_KEY=$(openssl rand -base64 32); make loads .env
