@@ -17,3 +17,4 @@ Short records of the decisions behind analytic_mcp. Each one gives the context, 
 | 0011 | [A failed audit write does not fail the request](0011-audit-log-and-continue.md) |
 | 0012 | [In-memory token bucket per API key](0012-per-key-rate-limiting.md) |
 | 0013 | [Distroless, non-root runtime image](0013-distroless-runtime-image.md) |
+| 0014 | [Allow only listed built-in functions and operators](0014-function-allowlist.md) |
