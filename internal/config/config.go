@@ -55,6 +55,12 @@ type QueryLimits struct {
 	MaxConcurrent int           // AMCP_QUERY_MAX_CONCURRENT: per connection, per replica
 }
 
+// MaxMessageBytes caps any single message read from a customer database, such as one
+// result row. A larger message is refused before it is read into memory, so one huge
+// value cannot exhaust the server's memory. It is four times the default MaxBytes, so
+// ordinary wide rows still fit.
+const MaxMessageBytes = 8 << 20 // 8 MiB
+
 // DefaultQueryLimits are the starting limits from the engineering spec.
 func DefaultQueryLimits() QueryLimits {
 	return QueryLimits{

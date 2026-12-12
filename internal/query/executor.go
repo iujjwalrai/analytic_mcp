@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 
 	"analytic_mcp/internal/config"
@@ -247,7 +248,11 @@ func (e *Executor) acquire(ctx context.Context, connID string) (func(), error) {
 // mapError turns driver errors into client-safe errors and logs the detail.
 func (e *Executor) mapError(ctx context.Context, connID string, err error, explain bool) error {
 	var pgErr *pgconn.PgError
+	var tooBig *pgproto3.ExceededMaxBodyLenErr
 	switch {
+	case errors.As(err, &tooBig): // refused before reading; the connection is discarded
+		return &RejectedError{Reason: fmt.Sprintf(
+			"a single row is larger than %d MiB; select fewer or smaller columns", config.MaxMessageBytes>>20)}
 	case errors.As(err, &pgErr) && pgErr.Code == "57014": // query_canceled (statement_timeout)
 		return ErrTimeout
 	case errors.As(err, &pgErr) && pgErr.Code == "25006": // read_only_sql_transaction
