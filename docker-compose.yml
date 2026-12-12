@@ -34,5 +34,28 @@ services:
       timeout: 3s
       retries: 30
 
+  # The analytic_mcp server. Uses the encryption key from .env, so `make run` and the
+  # container can share the platform database.
+  app:
+    build: .
+    depends_on:
+      platform-db:
+        condition: service_healthy
+      sample-db:
+        condition: service_healthy
+    environment:
+      AMCP_PLATFORM_DSN: postgres://amcp:amcp_dev@platform-db:5432/amcp_platform?sslmode=disable
+      AMCP_ENCRYPTION_KEY: ${AMCP_ENCRYPTION_KEY:?set AMCP_ENCRYPTION_KEY in .env (see .env.example)}
+      # sample-db sits on the compose network's private address range.
+      AMCP_ALLOW_PRIVATE_NETWORKS: "true"
+      AMCP_LOG_LEVEL: info
+    ports:
+      - "127.0.0.1:8080:8080"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
 volumes:
   platform-data:
