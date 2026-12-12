@@ -23,9 +23,9 @@ func migrate(ctx context.Context, cfg config.Config, logger *slog.Logger) error 
 	return platformdb.Migrate(ctx, db, logger)
 }
 
-// admin runs operator commands. They expect migrations to be applied already
-// (by serve or migrate) and fail with the database error otherwise.
-func admin(ctx context.Context, cfg config.Config, args []string) error {
+// admin runs operator commands. Migrations are applied first, so they work on a fresh
+// platform database.
+func admin(ctx context.Context, cfg config.Config, logger *slog.Logger, args []string) error {
 	if len(args) == 0 || args[0] != "create-org" {
 		fmt.Fprint(os.Stderr, usage)
 		return errors.New("unknown admin command")
@@ -44,6 +44,9 @@ func admin(ctx context.Context, cfg config.Config, args []string) error {
 		return err
 	}
 	defer func() { _ = db.Close() }() // process exits right after
+	if err := platformdb.Migrate(ctx, db, logger); err != nil {
+		return err
+	}
 
 	org, key, err := organization.NewService(db).Create(ctx, *name)
 	if err != nil {
