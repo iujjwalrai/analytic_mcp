@@ -33,6 +33,10 @@ type Manager struct {
 	pools map[string]*pool
 }
 
+// idleConnTimeout closes customer connections that sit unused, so a connection that
+// is rarely queried does not hold sessions open on the customer's server.
+const idleConnTimeout = 5 * time.Minute
+
 type pool struct {
 	orgID string
 	db    *sql.DB
@@ -86,6 +90,7 @@ func (m *Manager) DB(ctx context.Context, orgID, connID string) (*sql.DB, error)
 	db.SetMaxOpenConns(m.limits.MaxOpenConns)
 	db.SetMaxIdleConns(m.limits.MaxIdleConns)
 	db.SetConnMaxLifetime(m.limits.ConnLifetime)
+	db.SetConnMaxIdleTime(idleConnTimeout)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
