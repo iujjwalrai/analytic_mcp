@@ -29,6 +29,10 @@ type Config struct {
 	Network NetworkPolicy
 	// Pool holds connection pool settings for each customer database.
 	Pool PoolSettings
+
+	// SchemaCacheTTL is how long introspected schema metadata is reused before it is
+	// reloaded (AMCP_SCHEMA_CACHE_TTL). A manual refresh drops it immediately.
+	SchemaCacheTTL time.Duration
 }
 
 // NetworkPolicy relaxes the default outbound rules. Link-local and cloud metadata
@@ -48,8 +52,8 @@ type PoolSettings struct {
 
 // String hides secrets so a Config can never leak them through %v or slog.
 func (c Config) String() string {
-	return fmt.Sprintf("Config{HTTPAddr:%s LogLevel:%s ShutdownTimeout:%s PlatformDSN:[redacted] EncryptionKey:[redacted] Network:%+v Pool:%+v}",
-		c.HTTPAddr, c.LogLevel, c.ShutdownTimeout, c.Network, c.Pool)
+	return fmt.Sprintf("Config{HTTPAddr:%s LogLevel:%s ShutdownTimeout:%s PlatformDSN:[redacted] EncryptionKey:[redacted] Network:%+v Pool:%+v SchemaCacheTTL:%s}",
+		c.HTTPAddr, c.LogLevel, c.ShutdownTimeout, c.Network, c.Pool, c.SchemaCacheTTL)
 }
 
 // LogValue implements slog.LogValuer with secrets redacted.
@@ -69,6 +73,7 @@ const (
 	defaultHTTPAddr        = ":8080"
 	defaultLogLevel        = "info"
 	defaultShutdownTimeout = 10 * time.Second
+	defaultSchemaCacheTTL  = 5 * time.Minute
 )
 
 // Load reads configuration using getenv (normally os.Getenv) and validates it.
@@ -85,6 +90,7 @@ func Load(getenv func(string) string) (Config, error) {
 			AllowPrivateNetworks: p.boolean("AMCP_ALLOW_PRIVATE_NETWORKS"),
 			AllowLoopback:        p.boolean("AMCP_ALLOW_LOOPBACK"),
 		},
+		SchemaCacheTTL: p.duration("AMCP_SCHEMA_CACHE_TTL", defaultSchemaCacheTTL),
 	}
 
 	def := DefaultPoolSettings()

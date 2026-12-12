@@ -45,6 +45,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Network.AllowLoopback || cfg.Network.AllowPrivateNetworks {
 		t.Errorf("Network = %+v, want everything blocked by default", cfg.Network)
 	}
+	if cfg.SchemaCacheTTL != 5*time.Minute {
+		t.Errorf("SchemaCacheTTL = %v, want 5m", cfg.SchemaCacheTTL)
+	}
 	if len(cfg.EncryptionKey) != 32 {
 		t.Errorf("EncryptionKey length = %d, want 32", len(cfg.EncryptionKey))
 	}
@@ -61,6 +64,7 @@ func TestLoadOverrides(t *testing.T) {
 		"AMCP_POOL_MAX_IDLE_CONNS":    "4",
 		"AMCP_POOL_CONN_LIFETIME":     "5m",
 		"AMCP_CONNECT_TIMEOUT":        "2s",
+		"AMCP_SCHEMA_CACHE_TTL":       "30s",
 	}))
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
@@ -70,6 +74,9 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if !cfg.Network.AllowPrivateNetworks || !cfg.Network.AllowLoopback {
 		t.Errorf("Network = %+v, want both allowed", cfg.Network)
+	}
+	if cfg.SchemaCacheTTL != 30*time.Second {
+		t.Errorf("SchemaCacheTTL = %v, want 30s", cfg.SchemaCacheTTL)
 	}
 	want := PoolSettings{MaxOpenConns: 10, MaxIdleConns: 4, ConnLifetime: 5 * time.Minute, ConnectTimeout: 2 * time.Second}
 	if cfg.Pool != want {
