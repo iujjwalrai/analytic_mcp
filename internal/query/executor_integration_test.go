@@ -327,6 +327,24 @@ func TestReadOnlyTransactionBlocksWritesEvenForAWriterRole(t *testing.T) {
 	}
 }
 
+func TestSessionLocksAreReleasedAfterEachQuery(t *testing.T) {
+	ctx := context.Background()
+	ex := executor(nil)
+	// The validator refuses advisory locks; this proves the cleanup behind it. The rollback
+	// alone would leave a session-level lock held on the pooled connection.
+	if _, err := ex.RunUnvalidated(ctx, orgA, readerID, `SELECT pg_advisory_lock(424242), pg_advisory_lock_shared(424243)`); err != nil {
+		t.Fatal(err)
+	}
+	owner := env.OpenOwner(t, pgtest.ShopDatabase)
+	var held int
+	if err := owner.QueryRow(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid IN (424242, 424243)`).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	if held != 0 {
+		t.Errorf("%d advisory locks still held after the query, want 0", held)
+	}
+}
+
 func TestDatabaseErrorsAreSafeAndUseful(t *testing.T) {
 	ex := executor(nil)
 	ctx := context.Background()

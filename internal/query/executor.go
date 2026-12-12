@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -113,7 +114,13 @@ func (e *Executor) Execute(ctx context.Context, orgID, connID, sqlText string, p
 }
 
 func (e *Executor) run(ctx context.Context, db *sql.DB, sqlText string, args []any, explain bool) (*Result, error) {
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseConn(conn) // runs after the rollback below
+
+	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
@@ -164,6 +171,23 @@ func (e *Executor) run(ctx context.Context, db *sql.DB, sqlText string, args []a
 			return res, nil
 		}
 	}
+}
+
+// releaseTimeout bounds the cleanup after a query, which runs even if the request's
+// context has ended.
+const releaseTimeout = time.Second
+
+// releaseConn returns conn to the pool with no session state left by the query.
+// Advisory locks belong to the session, not the transaction, so the rollback does not
+// release them. If they cannot be released, the connection is closed instead, which
+// drops them.
+func releaseConn(conn *sql.Conn) {
+	ctx, cancel := context.WithTimeout(context.Background(), releaseTimeout)
+	defer cancel()
+	if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_unlock_all()"); err != nil {
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn }) // makes database/sql discard it
+	}
+	_ = conn.Close() // returns it to the pool, or finishes discarding it; nothing to report
 }
 
 // accumulator collects rows across FETCH batches and applies the row and byte limits.
