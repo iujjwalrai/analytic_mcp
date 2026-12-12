@@ -73,3 +73,28 @@ func (s *Service) Create(ctx context.Context, name string) (Organization, string
 	}
 	return org, key, nil
 }
+
+// AuthenticateAdmin resolves an org admin key to its organization. Unknown, revoked or
+// malformed keys all return auth.ErrUnauthenticated.
+func (s *Service) AuthenticateAdmin(ctx context.Context, key string) (auth.Principal, error) {
+	if kind, ok := auth.KindOf(key); !ok || kind != auth.KindAdmin {
+		return auth.Principal{}, auth.ErrUnauthenticated
+	}
+	var p auth.Principal
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, organization_id FROM org_admin_keys WHERE key_hash = $1 AND revoked_at IS NULL`,
+		auth.HashKey(key),
+	).Scan(&p.CredentialID, &p.OrganizationID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return auth.Principal{}, auth.ErrUnauthenticated
+	}
+	if err != nil {
+		return auth.Principal{}, fmt.Errorf("looking up admin key: %w", err)
+	}
+	p.Kind = auth.KindAdmin
+	// Recording use is best effort; a failure must not block an authenticated request.
+	_, _ = s.db.ExecContext(ctx,
+		`UPDATE org_admin_keys SET last_used_at = now()
+		 WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')`, p.CredentialID)
+	return p, nil
+}

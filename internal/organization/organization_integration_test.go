@@ -72,3 +72,62 @@ func TestCreateOrganization(t *testing.T) {
 		}
 	})
 }
+
+func TestAuthenticateAdmin(t *testing.T) {
+	ctx := context.Background()
+	env, err := pgtest.Start(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = env.Terminate(ctx) })
+	db, err := env.MigratedPlatform(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	svc := organization.NewService(db)
+
+	org, key, err := svc.Create(ctx, "Acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p, err := svc.AuthenticateAdmin(ctx, key)
+	if err != nil {
+		t.Fatalf("AuthenticateAdmin: %v", err)
+	}
+	if p.Kind != auth.KindAdmin || p.OrganizationID != org.ID || p.CredentialID == "" {
+		t.Errorf("principal = %+v", p)
+	}
+	var used bool
+	if err := db.QueryRowContext(ctx, `SELECT last_used_at IS NOT NULL FROM org_admin_keys WHERE id = $1`, p.CredentialID).Scan(&used); err != nil || !used {
+		t.Errorf("last_used_at not recorded (err %v)", err)
+	}
+
+	agentKey, _, err := auth.GenerateKey(auth.KindAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknown, _, err := auth.GenerateKey(auth.KindAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, k := range map[string]string{
+		"empty":                   "",
+		"garbage":                 "not-a-key",
+		"unknown admin key":       unknown,
+		"agent key on admin path": agentKey,
+		"key with suffix":         key + "x",
+	} {
+		if _, err := svc.AuthenticateAdmin(ctx, k); !errors.Is(err, auth.ErrUnauthenticated) {
+			t.Errorf("%s: err = %v, want ErrUnauthenticated", name, err)
+		}
+	}
+
+	if _, err := db.ExecContext(ctx, `UPDATE org_admin_keys SET revoked_at = now() WHERE id = $1`, p.CredentialID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AuthenticateAdmin(ctx, key); !errors.Is(err, auth.ErrUnauthenticated) {
+		t.Errorf("revoked key: err = %v, want ErrUnauthenticated", err)
+	}
+}
