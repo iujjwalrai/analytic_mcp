@@ -27,8 +27,30 @@ func TestValidateAccepts(t *testing.T) {
 		"safe functions":        `SELECT lower(name), date_trunc('month', now()), pg_typeof(1), coalesce(null, 1) FROM products`,
 		"qualified safe func":   `SELECT pg_catalog.count(*) FROM orders`,
 		"word pg_ in a string":  `SELECT 'pg_sleep(10)' AS text`,
-		"explain":               `EXPLAIN SELECT * FROM orders`,
-		"explain with options":  `EXPLAIN (FORMAT JSON, COSTS true) SELECT * FROM orders`,
+		"sql-standard syntax": `SELECT extract(month FROM ordered_at), substring(name FROM 1 FOR 3), trim(name),
+			position('a' IN name), ordered_at AT TIME ZONE 'UTC', overlay(name PLACING 'x' FROM 1),
+			name SIMILAR TO 'a%', (DATE '2026-01-01', DATE '2026-02-01') OVERLAPS (DATE '2026-01-15', DATE '2026-03-01'),
+			CURRENT_DATE, CAST(total AS numeric), total::text, coalesce(a, b), nullif(a, b), greatest(a, b)
+			FROM orders`,
+		"operators": `SELECT a + b * c - d / e % f, a || b, -a, a = b, a <> b, a != b, a IS DISTINCT FROM b,
+			name LIKE 'a%', name ILIKE 'a%', name NOT LIKE 'b%', name ~ '^a', name !~* 'b',
+			data -> 'k', data ->> 'k', data #>> '{a,b}', data @> '{"a":1}', data ? 'k', tags && ARRAY['x'],
+			id IN (1, 2), id NOT IN (3), id BETWEEN 1 AND 5, id = ANY (ARRAY[1, 2]), doc @@ to_tsquery('x')
+			FROM orders`,
+		"analytics": `SELECT date_trunc('week', ordered_at) AS week, count(DISTINCT customer_id),
+			percentile_cont(0.5) WITHIN GROUP (ORDER BY total), string_agg(status, ', ' ORDER BY status),
+			sum(total) FILTER (WHERE status = 'completed'),
+			lag(sum(total)) OVER (ORDER BY date_trunc('week', ordered_at)),
+			round(100.0 * sum(total) / nullif(sum(sum(total)) OVER (), 0), 2), to_char(max(ordered_at), 'YYYY-MM')
+			FROM orders GROUP BY 1 ORDER BY 1`,
+		"date spine":           `SELECT d::date FROM generate_series(DATE '2026-01-01', DATE '2026-12-01', interval '1 month') AS d`,
+		"json functions":       `SELECT jsonb_build_object('n', name), jsonb_array_length(tags) FROM products, jsonb_array_elements(tags) t`,
+		"any subquery":         `SELECT * FROM orders WHERE total > ALL (SELECT total FROM orders WHERE status = 'cancelled')`,
+		"order by using":       `SELECT * FROM orders ORDER BY total USING >`,
+		"tablesample":          `SELECT * FROM orders TABLESAMPLE bernoulli(10)`,
+		"cast-style function":  `SELECT date(ordered_at), text(id) FROM orders`,
+		"explain":              `EXPLAIN SELECT * FROM orders`,
+		"explain with options": `EXPLAIN (FORMAT JSON, COSTS true) SELECT * FROM orders`,
 	}
 	for name, sql := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -136,6 +158,33 @@ func TestValidateRejects(t *testing.T) {
 		"function in union arm":  {`SELECT 1 UNION SELECT pg_sleep(1)::int`, "pg_sleep()"},
 		"function in case":       {`SELECT CASE WHEN true THEN pg_sleep(1) END`, "pg_sleep()"},
 		"function in agg filter": {`SELECT count(*) FILTER (WHERE pg_sleep(1) IS NULL) FROM orders`, "pg_sleep()"},
+
+		// Functions that run SQL passed as a string: the parser never sees that SQL.
+		"ts_stat bypass":    {`SELECT * FROM ts_stat('SELECT pg_sleep(3)::text::tsvector')`, "ts_stat()"},
+		"ts_rewrite bypass": {`SELECT ts_rewrite('a'::tsquery, 'SELECT pg_sleep(2)::text::tsquery, ''b''::tsquery')`, "ts_rewrite()"},
+		"ts_stat catalog":   {`SELECT word FROM ts_stat('SELECT to_tsvector(''simple'', datname) FROM pg_database')`, "ts_stat()"},
+		"cursor_to_xml":     {`SELECT cursor_to_xml('c', 1, true, true, '')`, "cursor_to_xml()"},
+
+		// Anything not on the allowlist, including unknown and customer-defined functions.
+		"session activity":     {`SELECT * FROM pg_stat_get_activity(NULL)`, "pg_stat_get_activity()"},
+		"server address":       {`SELECT inet_server_addr()`, "inet_server_addr()"},
+		"server version":       {`SELECT version()`, "version()"},
+		"settings function":    {`SELECT * FROM pg_show_all_settings()`, "pg_show_all_settings()"},
+		"other database size":  {`SELECT pg_database_size('postgres')`, "pg_database_size()"},
+		"session seed":         {`SELECT setseed(0.5)`, "setseed()"},
+		"custom function":      {`SELECT run_report('x')`, "run_report()"},
+		"custom aggregate":     {`SELECT my_agg(total) FROM orders`, "my_agg()"},
+		"qualified custom":     {`SELECT public.lower(name) FROM products`, "public.lower()"},
+		"quoted capitals":      {`SELECT "LOWER"(name) FROM products`, "LOWER()"},
+		"three-part name":      {`SELECT shop.pg_catalog.lower(name) FROM products`, "shop.pg_catalog.lower()"},
+		"set-returning custom": {`SELECT * FROM evil_rows()`, "evil_rows()"},
+
+		// Operators, which can also be backed by customer-defined functions.
+		"custom operator":       {`SELECT a === b FROM orders`, "operator === is not allowed"},
+		"qualified operator":    {`SELECT a OPERATOR(public.+) b FROM orders`, "operator public.+ is not allowed"},
+		"custom operator any":   {`SELECT * FROM orders WHERE id === ANY (SELECT id FROM orders)`, "operator ==="},
+		"custom order by using": {`SELECT * FROM orders ORDER BY id USING ===`, "operator ==="},
+		"custom tablesample":    {`SELECT * FROM orders TABLESAMPLE system_time(1000)`, "TABLESAMPLE method system_time"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

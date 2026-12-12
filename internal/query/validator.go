@@ -45,28 +45,6 @@ var restrictedSchemas = map[string]bool{
 	"pg_toast":           true,
 }
 
-// deniedFunctionPrefixes block functions that sleep, touch the server's files or
-// configuration, signal other sessions, take locks, change sequences, open outbound
-// connections, or run SQL passed as a string (which would bypass this validator).
-var deniedFunctionPrefixes = []string{
-	"pg_sleep",
-	"pg_read_", "pg_ls_", "pg_stat_file", "pg_file_",
-	"lo_",
-	"dblink",
-	"set_config", "current_setting", "pg_reload_conf", "pg_rotate_logfile",
-	"pg_terminate_backend", "pg_cancel_backend", "pg_signal_backend",
-	"pg_advisory", "pg_try_advisory",
-	"nextval", "setval",
-	"pg_notify",
-	"pg_logical_", "pg_replication_", "pg_create_", "pg_drop_", "pg_copy_",
-	"pg_switch_wal", "pg_backup_", "pg_promote", "pg_export_snapshot", "pg_stat_reset",
-	"query_to_xml", "query_to_xmlschema", "query_to_xml_and_xmlschema",
-	"cursor_to_xml", "cursor_to_xmlschema",
-	"table_to_xml", "table_to_xmlschema", "table_to_xml_and_xmlschema",
-	"schema_to_xml", "schema_to_xmlschema", "schema_to_xml_and_xmlschema",
-	"database_to_xml", "database_to_xmlschema", "database_to_xml_and_xmlschema",
-}
-
 // Validate parses sql and returns an error unless it is exactly one read-only SELECT
 // (or EXPLAIN without ANALYZE of one) that passes every rule.
 func Validate(sql string) (Validation, error) {
@@ -141,11 +119,60 @@ func checkNode(m proto.Message) error {
 			return reject("system catalog %q is not allowed; use the schema tools instead", n.Relname)
 		}
 	case *pg_query.FuncCall:
-		if name := funcName(n); deniedFunction(name) {
+		if name, ok := builtinName(n.Funcname); !ok || !allowedFunctions[name] {
 			return reject("function %s() is not allowed", name)
+		}
+	case *pg_query.A_Expr:
+		switch n.Kind {
+		case pg_query.A_Expr_Kind_AEXPR_BETWEEN, pg_query.A_Expr_Kind_AEXPR_NOT_BETWEEN,
+			pg_query.A_Expr_Kind_AEXPR_BETWEEN_SYM, pg_query.A_Expr_Kind_AEXPR_NOT_BETWEEN_SYM:
+			// The name is the BETWEEN keyword; the comparisons it expands to are built in.
+		default:
+			if err := checkOperator(n.Name); err != nil {
+				return err
+			}
+		}
+	case *pg_query.SubLink: // x op ANY / ALL (subquery)
+		if len(n.OperName) > 0 {
+			return checkOperator(n.OperName)
+		}
+	case *pg_query.SortBy: // ORDER BY x USING op
+		if len(n.UseOp) > 0 {
+			return checkOperator(n.UseOp)
+		}
+	case *pg_query.RangeTableSample:
+		if name, ok := builtinName(n.Method); !ok || !allowedSampleMethods[name] {
+			return reject("TABLESAMPLE method %s is not allowed", name)
 		}
 	}
 	return nil
+}
+
+func checkOperator(names []*pg_query.Node) error {
+	if name, ok := builtinName(names); !ok || !allowedOperators[name] {
+		return reject("operator %s is not allowed", name)
+	}
+	return nil
+}
+
+// builtinName returns the name a function, operator or TABLESAMPLE method is called
+// by. ok is false when it is qualified with a schema other than pg_catalog, so a
+// same-named object in another schema can never be reached. A rejected name is
+// returned with its qualification, for the error message.
+func builtinName(parts []*pg_query.Node) (name string, ok bool) {
+	strs := make([]string, len(parts))
+	for i, p := range parts {
+		strs[i] = p.GetString_().GetSval()
+	}
+	switch len(strs) {
+	case 1:
+		return strs[0], true
+	case 2:
+		if strs[0] == "pg_catalog" {
+			return strs[1], true
+		}
+	}
+	return strings.Join(strs, "."), false
 }
 
 // walk visits every message in the tree depth-first using protobuf reflection, so no
@@ -170,23 +197,6 @@ func walk(m protoreflect.Message, visit func(proto.Message) error) error {
 		return err == nil
 	})
 	return err
-}
-
-// funcName returns the unqualified, lower-cased function name.
-func funcName(f *pg_query.FuncCall) string {
-	if len(f.Funcname) == 0 {
-		return ""
-	}
-	return strings.ToLower(f.Funcname[len(f.Funcname)-1].GetString_().GetSval())
-}
-
-func deniedFunction(name string) bool {
-	for _, p := range deniedFunctionPrefixes {
-		if strings.HasPrefix(name, p) {
-			return true
-		}
-	}
-	return false
 }
 
 // statementName turns a node like insert_stmt into "INSERT" for error messages.

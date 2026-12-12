@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 
 	"analytic_mcp/internal/config"
@@ -112,7 +114,13 @@ func (e *Executor) Execute(ctx context.Context, orgID, connID, sqlText string, p
 }
 
 func (e *Executor) run(ctx context.Context, db *sql.DB, sqlText string, args []any, explain bool) (*Result, error) {
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseConn(conn) // runs after the rollback below
+
+	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
@@ -163,6 +171,23 @@ func (e *Executor) run(ctx context.Context, db *sql.DB, sqlText string, args []a
 			return res, nil
 		}
 	}
+}
+
+// releaseTimeout bounds the cleanup after a query, which runs even if the request's
+// context has ended.
+const releaseTimeout = time.Second
+
+// releaseConn returns conn to the pool with no session state left by the query.
+// Advisory locks belong to the session, not the transaction, so the rollback does not
+// release them. If they cannot be released, the connection is closed instead, which
+// drops them.
+func releaseConn(conn *sql.Conn) {
+	ctx, cancel := context.WithTimeout(context.Background(), releaseTimeout)
+	defer cancel()
+	if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_unlock_all()"); err != nil {
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn }) // makes database/sql discard it
+	}
+	_ = conn.Close() // returns it to the pool, or finishes discarding it; nothing to report
 }
 
 // accumulator collects rows across FETCH batches and applies the row and byte limits.
@@ -247,7 +272,11 @@ func (e *Executor) acquire(ctx context.Context, connID string) (func(), error) {
 // mapError turns driver errors into client-safe errors and logs the detail.
 func (e *Executor) mapError(ctx context.Context, connID string, err error, explain bool) error {
 	var pgErr *pgconn.PgError
+	var tooBig *pgproto3.ExceededMaxBodyLenErr
 	switch {
+	case errors.As(err, &tooBig): // refused before reading; the connection is discarded
+		return &RejectedError{Reason: fmt.Sprintf(
+			"a single row is larger than %d MiB; select fewer or smaller columns", config.MaxMessageBytes>>20)}
 	case errors.As(err, &pgErr) && pgErr.Code == "57014": // query_canceled (statement_timeout)
 		return ErrTimeout
 	case errors.As(err, &pgErr) && pgErr.Code == "25006": // read_only_sql_transaction

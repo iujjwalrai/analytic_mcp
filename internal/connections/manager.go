@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/url"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"analytic_mcp/internal/config"
@@ -182,6 +184,11 @@ func (m *Manager) connConfig(host string, port int, database, user, password str
 	cfg.ConnectTimeout = m.limits.ConnectTimeout
 	dialer := &net.Dialer{Timeout: m.limits.ConnectTimeout, KeepAlive: 30 * time.Second, Control: m.guard.Control}
 	cfg.DialFunc = dialer.DialContext
+	cfg.BuildFrontend = func(r io.Reader, w io.Writer) *pgproto3.Frontend {
+		f := pgproto3.NewFrontend(r, w)
+		f.SetMaxBodyLen(config.MaxMessageBytes)
+		return f
+	}
 	return cfg, nil
 }
 

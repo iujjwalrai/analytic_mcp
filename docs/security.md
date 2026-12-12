@@ -43,28 +43,40 @@ These layers stack, so a gap in one is caught by the next.
    - data-modifying CTEs
    - the `pg_catalog`, `information_schema`, `pg_toast` and `pg_temp` schemas, and
      unqualified `pg_*` relations
-   - functions that:
-     - sleep
-     - read server files
-     - change settings
-     - signal backends
-     - take advisory locks
-     - change sequences
-     - notify
-     - open outbound connections (`dblink`)
-     - run SQL from a string (`query_to_xml`)
-3. **Read-only transaction:** `BEGIN READ ONLY`. A write that slips past the validator,
-   for example inside a user-defined function, fails with SQLSTATE 25006.
+   - any function, operator or `TABLESAMPLE` method that is not on the allowlist in
+     `internal/query/allowlist.go`. Only built-ins are listed, and only ones that cannot
+     run SQL passed as a string (`ts_stat`, `query_to_xml`), sleep, take locks, signal
+     other sessions, read files, settings or other sessions' activity, or reveal server
+     details. Functions and operators created in the customer database are rejected, and
+     so is any name qualified with a schema other than `pg_catalog`
+     ([ADR 0014](decisions/0014-function-allowlist.md)).
+3. **Read-only transaction:** `BEGIN READ ONLY`. A write that slips past the validator
+   fails with SQLSTATE 25006.
 4. **Limits:**
    - `statement_timeout`, plus a context deadline one second longer
    - results streamed through a cursor and cut at `AMCP_QUERY_MAX_ROWS` or
      `AMCP_QUERY_MAX_BYTES`, with `truncated` set
    - at most `AMCP_QUERY_MAX_CONCURRENT` queries per connection
+   - any single message from the customer database over 8 MiB, such as one huge row, is
+     refused before it is read into memory, and the connection is discarded
+   - after each query, session-level advisory locks are released on the same connection
+     (the rollback does not release them); if that fails, the connection is closed
 5. **Protocol:** agent SQL is sent with the extended protocol in describe-exec mode,
    never through the statement cache. Values travel as bind parameters.
 6. **Database role:** register customer databases with a role that has only `SELECT` on
    what agents may see (see `amcp_reader` in `tests/fixtures/sample.sql`). Objects the
    role cannot use are also hidden by the schema tools.
+
+   The validator cannot see inside objects that already exist in the customer
+   database: views, foreign tables (`postgres_fdw`), user-defined casts, and overloads of
+   an allowed name created in another schema on the search path. What the role is
+   granted decides what these can reach, so also revoke the default `EXECUTE` on
+   functions and `CONNECT` on other databases:
+
+   ```sql
+   REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
+   REVOKE CONNECT ON DATABASE other_db FROM PUBLIC;
+   ```
 
 ## Network (SSRF)
 

@@ -238,6 +238,32 @@ func TestByteLimit(t *testing.T) {
 	}
 }
 
+func TestOversizedRowIsRefusedBeforeItIsRead(t *testing.T) {
+	ex := executor(nil)
+	ctx := context.Background()
+
+	// One 20 MB value is over the 8 MiB message cap: it is refused, not loaded and then cut.
+	_, _, err := ex.Execute(ctx, orgA, readerID, `SELECT repeat('x', 20000000)`, nil)
+	var rej *query.RejectedError
+	if !errors.As(err, &rej) || !strings.Contains(rej.Reason, "larger than 8 MiB") {
+		t.Fatalf("error = %v, want the row refused as larger than 8 MiB", err)
+	}
+
+	// The broken connection is discarded and the pool keeps working.
+	if _, _, err := ex.Execute(ctx, orgA, readerID, `SELECT 1`, nil); err != nil {
+		t.Fatalf("query after an oversized row: %v", err)
+	}
+
+	// A row under the cap is still read, then cut by the byte limit as before.
+	res, _, err := ex.Execute(ctx, orgA, readerID, `SELECT repeat('x', 4000000)`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Truncated || res.TruncatedReason != query.TruncatedMaxBytes {
+		t.Errorf("4 MB row: truncated=%v reason=%q, want cut by max_bytes", res.Truncated, res.TruncatedReason)
+	}
+}
+
 const slowQuery = `SELECT count(*) FROM generate_series(1, 200000000)`
 
 func TestTimeout(t *testing.T) {
@@ -283,16 +309,39 @@ func TestReadOnlyTransactionBlocksWritesEvenForAWriterRole(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// bump() passes the validator (it is an ordinary function call), so only the
-	// read-only transaction stands between it and a write, on a role that can write.
+	// The validator refuses bump() because it is not an allowed built-in.
 	_, _, err := executor(nil).Execute(context.Background(), orgA, ownerID, `SELECT bump()`, nil)
 	var rej *query.RejectedError
+	if !errors.As(err, &rej) || !strings.Contains(rej.Reason, "function bump() is not allowed") {
+		t.Fatalf("validated error = %v, want the function rejected", err)
+	}
+	// Without the validator, only the read-only transaction stands between bump() and a
+	// write, on a role that can write.
+	_, err = executor(nil).RunUnvalidated(context.Background(), orgA, ownerID, `SELECT bump()`)
 	if !errors.As(err, &rej) || !strings.Contains(rej.Reason, "read-only") {
 		t.Fatalf("error = %v, want read-only rejection", err)
 	}
 	var n int
 	if err := owner.QueryRow(`SELECT count(*) FROM scratch`).Scan(&n); err != nil || n != 0 {
 		t.Errorf("scratch rows = %d (%v), want 0", n, err)
+	}
+}
+
+func TestSessionLocksAreReleasedAfterEachQuery(t *testing.T) {
+	ctx := context.Background()
+	ex := executor(nil)
+	// The validator refuses advisory locks; this proves the cleanup behind it. The rollback
+	// alone would leave a session-level lock held on the pooled connection.
+	if _, err := ex.RunUnvalidated(ctx, orgA, readerID, `SELECT pg_advisory_lock(424242), pg_advisory_lock_shared(424243)`); err != nil {
+		t.Fatal(err)
+	}
+	owner := env.OpenOwner(t, pgtest.ShopDatabase)
+	var held int
+	if err := owner.QueryRow(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid IN (424242, 424243)`).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	if held != 0 {
+		t.Errorf("%d advisory locks still held after the query, want 0", held)
 	}
 }
 
