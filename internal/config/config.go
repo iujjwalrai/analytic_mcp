@@ -53,6 +53,7 @@ type QueryLimits struct {
 	MaxRows       int           // AMCP_QUERY_MAX_ROWS
 	MaxBytes      int           // AMCP_QUERY_MAX_BYTES: JSON size of the returned rows
 	MaxConcurrent int           // AMCP_QUERY_MAX_CONCURRENT: per connection, per replica
+	MaxCost       int           // AMCP_QUERY_MAX_COST: planner cost estimate above which a query is refused; 0 turns the check off
 }
 
 // MaxMessageBytes caps any single message read from a customer database, such as one
@@ -68,6 +69,7 @@ func DefaultQueryLimits() QueryLimits {
 		MaxRows:       1000,
 		MaxBytes:      2 << 20, // 2 MiB
 		MaxConcurrent: 5,
+		MaxCost:       1_000_000,
 	}
 }
 
@@ -142,6 +144,7 @@ func Load(getenv func(string) string) (Config, error) {
 		MaxRows:       p.positiveInt("AMCP_QUERY_MAX_ROWS", defQ.MaxRows),
 		MaxBytes:      p.positiveInt("AMCP_QUERY_MAX_BYTES", defQ.MaxBytes),
 		MaxConcurrent: p.positiveInt("AMCP_QUERY_MAX_CONCURRENT", defQ.MaxConcurrent),
+		MaxCost:       p.nonNegativeInt("AMCP_QUERY_MAX_COST", defQ.MaxCost),
 	}
 
 	cfg.RateLimit = RateLimit{
@@ -216,6 +219,19 @@ func (p *parser) positiveInt(name string, def int) int {
 	n, err := strconv.Atoi(raw)
 	if err != nil || n <= 0 {
 		p.errs = append(p.errs, fmt.Errorf("%s: must be a positive integer", name))
+		return def
+	}
+	return n
+}
+
+func (p *parser) nonNegativeInt(name string, def int) int {
+	raw := strings.TrimSpace(p.getenv(name))
+	if raw == "" {
+		return def
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		p.errs = append(p.errs, fmt.Errorf("%s: must be zero or a positive integer", name))
 		return def
 	}
 	return n
