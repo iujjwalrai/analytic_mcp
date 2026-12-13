@@ -70,10 +70,22 @@ func TestBindArgs(t *testing.T) {
 }
 
 func TestCheckWrapped(t *testing.T) {
-	if err := checkWrapped(cursorPrefix + "SELECT 1;"); err != nil {
+	if err := checkWrapped(cursorPrefix+"SELECT 1;", isCursor); err != nil {
 		t.Errorf("plain select: %v", err)
 	}
-	if err := checkWrapped(cursorPrefix + "SELECT 1; DROP TABLE x"); err == nil {
+	if err := checkWrapped(cursorPrefix+"SELECT 1; DROP TABLE x", isCursor); err == nil {
 		t.Error("two statements after wrapping were accepted")
+	}
+	if err := checkWrapped(costPrefix+"SELECT 1", isCostExplain); err != nil {
+		t.Errorf("cost explain: %v", err)
+	}
+	if err := checkWrapped(costPrefix+"SELECT 1; DROP TABLE x", isCostExplain); err == nil {
+		t.Error("two statements after the cost prefix were accepted")
+	}
+	if err := checkWrapped("EXPLAIN (FORMAT JSON, ANALYZE) SELECT 1", isCostExplain); err == nil {
+		t.Error("an EXPLAIN with ANALYZE was accepted as the cost check")
+	}
+	if err := checkWrapped(costPrefix+"SELECT 1", isCursor); err == nil {
+		t.Error("an EXPLAIN was accepted as the cursor statement")
 	}
 }
