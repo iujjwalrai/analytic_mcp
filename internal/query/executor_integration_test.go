@@ -264,10 +264,56 @@ func TestOversizedRowIsRefusedBeforeItIsRead(t *testing.T) {
 	}
 }
 
+// slowQuery really runs for a long time. Its estimated cost is far over the default
+// limit, so tests that need it to run turn the cost check off.
 const slowQuery = `SELECT count(*) FROM generate_series(1, 200000000)`
 
+func TestCostLimit(t *testing.T) {
+	ctx := context.Background()
+	ex := executor(nil) // default limit: 1,000,000
+
+	// Refused from the plan alone, without running: it would otherwise take seconds.
+	start := time.Now()
+	_, v, err := ex.Execute(ctx, orgA, readerID, slowQuery, nil)
+	var rej *query.RejectedError
+	if !errors.As(err, &rej) || !strings.Contains(rej.Reason, "over the limit of 1000000") {
+		t.Fatalf("error = %v, want the estimated cost over the limit", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("refusal took %v; the query must not have run", elapsed)
+	}
+	if v.Fingerprint == "" {
+		t.Error("a query refused by cost has no fingerprint for the audit log")
+	}
+
+	// A four-way cross join reads billions of rows, so it is refused; with a LIMIT the
+	// plan stops early, its estimate is cheap, and it runs.
+	cross := `SELECT a.id FROM orders a, orders b, orders c, orders d`
+	if _, _, err := ex.Execute(ctx, orgA, readerID, `SELECT count(*) FROM (`+cross+`) x`, nil); !errors.As(err, &rej) {
+		t.Errorf("cross join = %v, want refused by cost", err)
+	}
+	res, _, err := ex.Execute(ctx, orgA, readerID, cross+` LIMIT 3`, nil)
+	if err != nil || res.RowCount != 3 {
+		t.Fatalf("limited cross join = %+v, %v, want 3 rows", res, err)
+	}
+
+	// Parameters are planned too.
+	if _, _, err := ex.Execute(ctx, orgA, readerID, `SELECT count(*) FROM orders WHERE customer_id = $1`, []any{3.0}); err != nil {
+		t.Errorf("query with a parameter: %v", err)
+	}
+
+	// A lower limit refuses an ordinary join; 0 turns the check off.
+	join := `SELECT count(*) FROM orders o JOIN order_items oi ON oi.order_id = o.id`
+	if _, _, err := executor(func(l *config.QueryLimits) { l.MaxCost = 1 }).Execute(ctx, orgA, readerID, join, nil); !errors.As(err, &rej) {
+		t.Errorf("join under a limit of 1 = %v, want refused", err)
+	}
+	if _, _, err := executor(func(l *config.QueryLimits) { l.MaxCost = 0 }).Execute(ctx, orgA, readerID, join, nil); err != nil {
+		t.Errorf("join with the check off: %v", err)
+	}
+}
+
 func TestTimeout(t *testing.T) {
-	ex := executor(func(l *config.QueryLimits) { l.Timeout = 300 * time.Millisecond })
+	ex := executor(func(l *config.QueryLimits) { l.Timeout = 300 * time.Millisecond; l.MaxCost = 0 })
 	start := time.Now()
 	_, _, err := ex.Execute(context.Background(), orgA, readerID, slowQuery, nil)
 	if !errors.Is(err, query.ErrTimeout) {
@@ -283,7 +329,7 @@ func TestTimeout(t *testing.T) {
 }
 
 func TestConcurrencyLimit(t *testing.T) {
-	ex := executor(func(l *config.QueryLimits) { l.MaxConcurrent = 1; l.Timeout = 2 * time.Second })
+	ex := executor(func(l *config.QueryLimits) { l.MaxConcurrent = 1; l.Timeout = 2 * time.Second; l.MaxCost = 0 })
 	var wg sync.WaitGroup
 	wg.Go(func() { _, _, _ = ex.Execute(context.Background(), orgA, readerID, slowQuery, nil) })
 	time.Sleep(200 * time.Millisecond) // let the slow query take the only slot

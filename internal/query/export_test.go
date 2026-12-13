@@ -13,7 +13,7 @@ func (e *Executor) RunUnvalidated(ctx context.Context, orgID, connID, sqlText st
 	}
 	res, err := e.run(ctx, db, sqlText, nil, false)
 	if err != nil {
-		return nil, e.mapError(ctx, connID, err, false)
+		return nil, e.mapError(ctx, connID, err)
 	}
 	return res, nil
 }

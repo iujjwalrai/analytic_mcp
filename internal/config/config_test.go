@@ -45,8 +45,8 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Network.AllowLoopback || cfg.Network.AllowPrivateNetworks {
 		t.Errorf("Network = %+v, want everything blocked by default", cfg.Network)
 	}
-	if cfg.Query != DefaultQueryLimits() || cfg.Query.MaxBytes != 2097152 {
-		t.Errorf("Query = %+v, want defaults with 2 MiB", cfg.Query)
+	if cfg.Query != DefaultQueryLimits() || cfg.Query.MaxBytes != 2097152 || cfg.Query.MaxCost != 1_000_000 {
+		t.Errorf("Query = %+v, want defaults with 2 MiB and a cost limit of 1000000", cfg.Query)
 	}
 	if cfg.RateLimit != (RateLimit{PerMinute: 120, Burst: 20}) {
 		t.Errorf("RateLimit = %+v, want 120/min burst 20", cfg.RateLimit)
@@ -75,6 +75,7 @@ func TestLoadOverrides(t *testing.T) {
 		"AMCP_QUERY_MAX_ROWS":         "10",
 		"AMCP_QUERY_MAX_BYTES":        "4096",
 		"AMCP_QUERY_MAX_CONCURRENT":   "1",
+		"AMCP_QUERY_MAX_COST":         "0",
 		"AMCP_RATE_LIMIT_PER_MINUTE":  "60",
 		"AMCP_RATE_LIMIT_BURST":       "5",
 	}))
@@ -87,7 +88,7 @@ func TestLoadOverrides(t *testing.T) {
 	if !cfg.Network.AllowPrivateNetworks || !cfg.Network.AllowLoopback {
 		t.Errorf("Network = %+v, want both allowed", cfg.Network)
 	}
-	if q := (QueryLimits{Timeout: 2 * time.Second, MaxRows: 10, MaxBytes: 4096, MaxConcurrent: 1}); cfg.Query != q {
+	if q := (QueryLimits{Timeout: 2 * time.Second, MaxRows: 10, MaxBytes: 4096, MaxConcurrent: 1, MaxCost: 0}); cfg.Query != q {
 		t.Errorf("Query = %+v, want %+v", cfg.Query, q)
 	}
 	if cfg.RateLimit != (RateLimit{PerMinute: 60, Burst: 5}) {
@@ -111,6 +112,7 @@ func TestLoadInvalidReportsEveryProblem(t *testing.T) {
 			"AMCP_ALLOW_LOOPBACK":         "maybe",
 			"AMCP_POOL_MAX_OPEN_CONNS":    "0",
 			"AMCP_QUERY_MAX_ROWS":         "-5",
+			"AMCP_QUERY_MAX_COST":         "-1",
 			"AMCP_ALLOW_PRIVATE_NETWORKS": "yes please",
 		}[k]
 	})
@@ -120,7 +122,7 @@ func TestLoadInvalidReportsEveryProblem(t *testing.T) {
 	for _, want := range []string{
 		"AMCP_LOG_LEVEL", "AMCP_SHUTDOWN_TIMEOUT", "AMCP_PLATFORM_DSN: required",
 		"AMCP_ENCRYPTION_KEY: must be 32 bytes", "AMCP_ALLOW_LOOPBACK", "AMCP_POOL_MAX_OPEN_CONNS",
-		"AMCP_ALLOW_PRIVATE_NETWORKS", "AMCP_QUERY_MAX_ROWS",
+		"AMCP_ALLOW_PRIVATE_NETWORKS", "AMCP_QUERY_MAX_ROWS", "AMCP_QUERY_MAX_COST",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not mention %s", err, want)

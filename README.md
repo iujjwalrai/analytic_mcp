@@ -148,6 +148,7 @@ All settings come from `AMCP_*` environment variables. `make` loads `.env`.
 | `AMCP_QUERY_MAX_ROWS` | `1000` | rows returned before `truncated` |
 | `AMCP_QUERY_MAX_BYTES` | `2097152` | JSON bytes of rows before `truncated` |
 | `AMCP_QUERY_MAX_CONCURRENT` | `5` | per connection, per replica |
+| `AMCP_QUERY_MAX_COST` | `1000000` | planner cost estimate above which a query is refused before it runs; `0` turns it off |
 | `AMCP_RATE_LIMIT_PER_MINUTE` / `_BURST` | `120` / `20` | per API key, per replica |
 | `AMCP_AGENT_KEY` | | `mcp-stdio` only |
 

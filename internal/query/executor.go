@@ -66,6 +66,7 @@ func NewExecutor(source DBSource, limits config.QueryLimits, logger *slog.Logger
 const (
 	cursorName   = "amcp_cursor"
 	cursorPrefix = "DECLARE " + cursorName + " NO SCROLL CURSOR FOR "
+	costPrefix   = "EXPLAIN (FORMAT JSON) "
 	fetchSize    = 100
 )
 
@@ -80,8 +81,13 @@ func (e *Executor) Execute(ctx context.Context, orgID, connID, sqlText string, p
 		return nil, Validation{}, err
 	}
 	if !v.Explain {
-		if err := checkWrapped(cursorPrefix + sqlText); err != nil {
+		if err := checkWrapped(cursorPrefix+sqlText, isCursor); err != nil {
 			return nil, v, err
+		}
+		if e.limits.MaxCost > 0 {
+			if err := checkWrapped(costPrefix+sqlText, isCostExplain); err != nil {
+				return nil, v, err
+			}
 		}
 	}
 	args, err := bindArgs(params)
@@ -107,7 +113,7 @@ func (e *Executor) Execute(ctx context.Context, orgID, connID, sqlText string, p
 	start := time.Now()
 	res, err := e.run(ctx, db, sqlText, args, v.Explain)
 	if err != nil {
-		return nil, v, e.mapError(ctx, connID, err, v.Explain)
+		return nil, v, e.mapError(ctx, connID, err)
 	}
 	res.ExecutionTimeMS = time.Since(start).Milliseconds()
 	return res, v, nil
@@ -154,24 +160,70 @@ func (e *Executor) run(ctx context.Context, db *sql.DB, sqlText string, args []a
 		return res, err
 	}
 
+	if e.limits.MaxCost > 0 {
+		if err := e.checkCost(ctx, tx, sqlText, args); err != nil {
+			return nil, err
+		}
+	}
+
 	// A cursor lets us stop the database from producing rows we would discard.
 	if _, err := tx.ExecContext(ctx, cursorPrefix+sqlText, args...); err != nil {
-		return nil, err
+		return nil, atOffset(err, len(cursorPrefix))
 	}
 	for {
 		rows, err := tx.QueryContext(ctx, fetchSQL, pgx.QueryExecModeDescribeExec)
 		if err != nil {
-			return nil, err
+			return nil, atOffset(err, len(cursorPrefix))
 		}
 		n, err := acc.consume(rows)
 		if err != nil {
-			return nil, err
+			return nil, atOffset(err, len(cursorPrefix))
 		}
 		if res.Truncated || n < fetchSize {
 			return res, nil
 		}
 	}
 }
+
+// checkCost asks the planner for the query's estimated cost without running it, and
+// refuses the query if the estimate is over MaxCost. Estimates can be wrong, so the
+// statement timeout stays the real bound; this stops plainly heavy queries before they
+// put any load on the customer's database.
+func (e *Executor) checkCost(ctx context.Context, tx *sql.Tx, sqlText string, args []any) error {
+	var plan []byte
+	if err := tx.QueryRowContext(ctx, costPrefix+sqlText, args...).Scan(&plan); err != nil {
+		return atOffset(err, len(costPrefix))
+	}
+	var plans []struct {
+		Plan struct {
+			TotalCost float64 `json:"Total Cost"`
+		}
+	}
+	if err := json.Unmarshal(plan, &plans); err != nil {
+		return fmt.Errorf("reading the query plan: %w", err)
+	}
+	if len(plans) != 1 {
+		return fmt.Errorf("reading the query plan: got %d plans, want 1", len(plans))
+	}
+	if cost := plans[0].Plan.TotalCost; cost > float64(e.limits.MaxCost) {
+		return &RejectedError{Reason: fmt.Sprintf(
+			"estimated cost %.0f is over the limit of %d; filter, aggregate or add a LIMIT so it reads less data",
+			cost, e.limits.MaxCost)}
+	}
+	return nil
+}
+
+// sqlOffset marks an error from a statement that puts a prefix before the agent's SQL,
+// so an error position can be reported in the agent's own SQL.
+type sqlOffset struct {
+	err    error
+	offset int
+}
+
+func (e *sqlOffset) Error() string { return e.err.Error() }
+func (e *sqlOffset) Unwrap() error { return e.err }
+
+func atOffset(err error, offset int) error { return &sqlOffset{err: err, offset: offset} }
 
 // releaseTimeout bounds the cleanup after a query, which runs even if the request's
 // context has ended.
@@ -270,10 +322,17 @@ func (e *Executor) acquire(ctx context.Context, connID string) (func(), error) {
 }
 
 // mapError turns driver errors into client-safe errors and logs the detail.
-func (e *Executor) mapError(ctx context.Context, connID string, err error, explain bool) error {
+func (e *Executor) mapError(ctx context.Context, connID string, err error) error {
 	var pgErr *pgconn.PgError
 	var tooBig *pgproto3.ExceededMaxBodyLenErr
+	var rejected *RejectedError
+	offset := 0
+	if off := (*sqlOffset)(nil); errors.As(err, &off) {
+		offset = off.offset
+	}
 	switch {
+	case errors.As(err, &rejected): // refused by a check that ran inside the transaction
+		return rejected
 	case errors.As(err, &tooBig): // refused before reading; the connection is discarded
 		return &RejectedError{Reason: fmt.Sprintf(
 			"a single row is larger than %d MiB; select fewer or smaller columns", config.MaxMessageBytes>>20)}
@@ -283,8 +342,8 @@ func (e *Executor) mapError(ctx context.Context, connID string, err error, expla
 		return &RejectedError{Reason: "the database refused a write; queries are read-only"}
 	case errors.As(err, &pgErr) && len(pgErr.Code) == 5 && pgErr.Code[:2] != "08": // not a connection exception
 		pos := int(pgErr.Position)
-		if !explain && pos > len(cursorPrefix) {
-			pos -= len(cursorPrefix) // report the position in the agent's SQL, not our wrapper
+		if pos > offset {
+			pos -= offset // report the position in the agent's SQL, not our wrapper
 		}
 		return &DatabaseError{Code: pgErr.Code, Message: pgErr.Message, Position: pos}
 	case errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -296,15 +355,25 @@ func (e *Executor) mapError(ctx context.Context, connID string, err error, expla
 	return ErrUnavailable
 }
 
-// checkWrapped re-parses the cursor-wrapped SQL and requires exactly one DECLARE.
-// The extended protocol already refuses several statements; this is a second check
-// against any input that lexes differently once prefixed.
-func checkWrapped(wrapped string) error {
+// checkWrapped re-parses the agent's SQL with one of our prefixes and requires exactly
+// one statement of the expected kind. The extended protocol already refuses several
+// statements; this is a second check against any input that lexes differently once
+// prefixed.
+func checkWrapped(wrapped string, expected func(*pg_query.Node) bool) error {
 	tree, err := pg_query.Parse(wrapped)
-	if err != nil || len(tree.Stmts) != 1 || tree.Stmts[0].Stmt.GetDeclareCursorStmt() == nil {
+	if err != nil || len(tree.Stmts) != 1 || !expected(tree.Stmts[0].Stmt) {
 		return &RejectedError{Reason: "query could not be prepared for safe execution"}
 	}
 	return nil
+}
+
+func isCursor(n *pg_query.Node) bool { return n.GetDeclareCursorStmt() != nil }
+
+// isCostExplain accepts only our EXPLAIN (FORMAT JSON), never one that gained options
+// such as ANALYZE, which would run the query.
+func isCostExplain(n *pg_query.Node) bool {
+	ex := n.GetExplainStmt()
+	return ex != nil && len(ex.Options) == 1 && ex.Options[0].GetDefElem().GetDefname() == "format"
 }
 
 // bindArgs accepts only JSON scalars as parameters. Whole-number floats (how JSON

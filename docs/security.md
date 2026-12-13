@@ -53,6 +53,9 @@ These layers stack, so a gap in one is caught by the next.
 3. **Read-only transaction:** `BEGIN READ ONLY`. A write that slips past the validator
    fails with SQLSTATE 25006.
 4. **Limits:**
+   - before a query runs, `EXPLAIN (FORMAT JSON)` gives the planner's cost estimate, and
+     a query estimated above `AMCP_QUERY_MAX_COST` is refused without running. Estimates
+     can be wrong, so the timeout below stays the real bound
    - `statement_timeout`, plus a context deadline one second longer
    - results streamed through a cursor and cut at `AMCP_QUERY_MAX_ROWS` or
      `AMCP_QUERY_MAX_BYTES`, with `truncated` set
